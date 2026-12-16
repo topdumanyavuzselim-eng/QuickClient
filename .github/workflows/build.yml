@@ -1,4 +1,4 @@
-name: Build QuickClient
+name: QuickClient Build
 
 on:
   push:
@@ -20,38 +20,64 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: gradle
 
       - name: Extract source archives
+        shell: bash
         run: |
-          set -eux
+          set -euo pipefail
           mkdir -p source
-          unzip -t QuickClient-part1.zip
-          unzip -t QuickClient-part2.zip
-          unzip -o QuickClient-part1.zip -d source
-          unzip -o QuickClient-part2.zip -d source
-          find source -maxdepth 4 \( -name gradlew -o -name build.gradle -o -name build.gradle.kts \) -print
+          for archive in QuickClient-part*.zip; do
+            [ -f "$archive" ] || continue
+            echo "Extracting $archive"
+            unzip -oq "$archive" -d source
+          done
+          echo "Gradle project files:"
+          find source -type f \( -name gradlew -o -name settings.gradle -o -name settings.gradle.kts -o -name build.gradle -o -name build.gradle.kts \) -print
 
-      - name: Build with Gradle
+      - name: Locate Gradle project
+        id: project
+        shell: bash
         run: |
-          set -eux
-          WRAPPER="$(find source -name gradlew -type f -print -quit)"
-          if [ -z "$WRAPPER" ]; then
-            echo "Gradle wrapper not found in extracted source."
-            exit 1
+          set -euo pipefail
+          WRAPPER="$(find source -type f -name gradlew -print -quit)"
+          if [ -n "$WRAPPER" ]; then
+            PROJECT_DIR="$(dirname "$WRAPPER")"
+            echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+            echo "kind=wrapper" >> "$GITHUB_OUTPUT"
+          else
+            BUILD_FILE="$(find source -type f \( -name build.gradle -o -name build.gradle.kts \) -print -quit)"
+            if [ -z "$BUILD_FILE" ]; then
+              echo "::error::No Gradle wrapper or build.gradle(.kts) found after extracting archives."
+              exit 1
+            fi
+            echo "dir=$(dirname "$BUILD_FILE")" >> "$GITHUB_OUTPUT"
+            echo "kind=system" >> "$GITHUB_OUTPUT"
           fi
-          PROJECT_DIR="$(dirname "$WRAPPER")"
-          cd "$PROJECT_DIR"
-          chmod +x ./gradlew
-          ./gradlew build --no-daemon --stacktrace
 
-      - name: Upload build outputs
+      - name: Set up Gradle
+        if: steps.project.outputs.kind == 'system'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Build with wrapper
+        if: steps.project.outputs.kind == 'wrapper'
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon clean build
+
+      - name: Build with installed Gradle
+        if: steps.project.outputs.kind == 'system'
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: gradle --no-daemon clean build
+
+      - name: Upload JAR artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: QuickClient-build
           path: |
-            source/**/build/libs/*.jar
+            source/**/*.jar
             source/**/build/reports/**
           if-no-files-found: warn
-          retention-days: 14
